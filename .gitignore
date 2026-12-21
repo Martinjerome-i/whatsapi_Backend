@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# WhatsApp Session Data & Media
+sessions/
+wa_uploads/
+auth_info_*/
+
+# Logs & OS
+logs/
+*.log
+.DS_Store
+Thumbs.db
