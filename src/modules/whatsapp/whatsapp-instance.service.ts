@@ -234,7 +234,7 @@ export class WhatsAppInstanceService {
     queueUnavailable: boolean;
     error?: string;
   }> {
-    const queueEnabled = this.redisService.isQueueEnabled();
+    const queueEnabled = this.redisService.isWhatsAppQueueEnabled();
     if (!queueEnabled || !this.controlQueue || !this.redisService.isReady()) {
       return {
         queued: false,

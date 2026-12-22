@@ -231,6 +231,11 @@ export class EnvironmentVariables {
   @IsOptional()
   EMAIL_QUEUE_ENABLED: boolean = false;
 
+  @Transform(toBoolean)
+  @IsBoolean()
+  @IsOptional()
+  WA_QUEUE_ENABLED: boolean = false;
+
   @IsInt()
   @Min(1)
   @Max(50)

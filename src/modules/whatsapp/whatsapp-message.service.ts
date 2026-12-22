@@ -285,7 +285,7 @@ export class WhatsAppMessageService {
       };
     }
 
-    const queueEnabled = this.redisService.isQueueEnabled();
+    const queueEnabled = this.redisService.isWhatsAppQueueEnabled();
     if (!queueEnabled || !this.sendQueue || !this.redisService.isReady()) {
       return {
         message: txResult.message,
@@ -632,7 +632,7 @@ export class WhatsAppMessageService {
       throw err;
     }
 
-    const queueEnabled = this.redisService.isQueueEnabled();
+    const queueEnabled = this.redisService.isWhatsAppQueueEnabled();
     if (!queueEnabled || !this.sendQueue || !this.redisService.isReady()) {
       return {
         message: txResult.message,

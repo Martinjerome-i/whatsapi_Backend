@@ -432,7 +432,7 @@ export class WebhookService {
     webhookId: string,
     deliveryId: string,
   ): Promise<boolean> {
-    if (!this.redisService.isQueueEnabled() || !this.webhookQueue || !this.redisService.isReady()) {
+    if (!this.redisService.isWhatsAppQueueEnabled() || !this.webhookQueue || !this.redisService.isReady()) {
       return false;
     }
 

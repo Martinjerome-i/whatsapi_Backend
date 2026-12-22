@@ -21,7 +21,8 @@ import { WhatsAppSocketManager } from './whatsapp-socket.manager.js';
 export class WhatsAppModule {
   static forRoot(): DynamicModule {
     const isWorker = process.env.IS_WORKER_RUNTIME === 'true';
-    const queueEnabled = process.env.EMAIL_QUEUE_ENABLED === 'true';
+    const queueEnabled =
+      process.env.WA_QUEUE_ENABLED === 'true' || process.env.EMAIL_QUEUE_ENABLED === 'true';
 
     const imports = queueEnabled
       ? [BullModule.registerQueue({ name: 'wa-control' }, { name: 'wa-send' })]

@@ -26,7 +26,7 @@ export class WhatsAppSessionRecoveryService implements OnApplicationBootstrap {
   }
 
   async recoverActiveSessions(): Promise<{ attempted: number; started: number }> {
-    if (!this.redisService.isQueueEnabled() || !this.redisService.isReady()) {
+    if (!this.redisService.isWhatsAppQueueEnabled() || !this.redisService.isReady()) {
       return { attempted: 0, started: 0 };
     }
 
