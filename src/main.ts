@@ -1,23 +1,38 @@
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { AppModule } from './app.module.js';
+import { configureApp } from './app.setup.js';
+import { StructuredLogger } from './common/observability/structured-logger.js';
 
 async function bootstrap() {
+  const trustProxy = process.env.TRUST_PROXY === 'true';
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: true }),
+    new FastifyAdapter({
+      logger: {
+        redact: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'res.headers["set-cookie"]',
+          'req.body.password',
+          'req.body.currentPassword',
+          'req.body.newPassword',
+          'req.body.token',
+          'req.body.refreshToken',
+        ],
+      },
+      trustProxy,
+      bodyLimit: 1048576,
+      requestTimeout: 30000,
+    }),
+    {
+      logger: new StructuredLogger('api'),
+    },
   );
 
-  app.enableShutdownHooks();
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      transform: true,
-    }),
-  );
+  await configureApp(app);
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('PORT', 4000);

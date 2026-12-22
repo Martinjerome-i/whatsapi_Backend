@@ -1,0 +1,95 @@
+import { LoggerService } from '@nestjs/common';
+import { getCorrelationId } from './request-context.js';
+
+const SENSITIVE_KEY_REGEX =
+  /^(authorization|cookie|set-cookie|password|currentpassword|newpassword|refreshtoken|accesstoken|token|smtppassword|jwtsecret|sessionencryptionkey|secret)$/i;
+
+export function sanitizeLogText(input: string): string {
+  return input.replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+export function redactLogObject(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return sanitizeLogText(value);
+  }
+  if (typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => redactLogObject(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_KEY_REGEX.test(k)) {
+      out[k] = '[REDACTED]';
+    } else {
+      out[k] = redactLogObject(v, depth + 1);
+    }
+  }
+  return out;
+}
+
+export class StructuredLogger implements LoggerService {
+  private readonly service: 'api' | 'worker';
+  private readonly env: string;
+
+  constructor(service?: 'api' | 'worker') {
+    this.service = service ?? (process.env.IS_WORKER_RUNTIME === 'true' ? 'worker' : 'api');
+    this.env = process.env.NODE_ENV || 'development';
+  }
+
+  private emit(
+    level: 'log' | 'error' | 'warn' | 'debug' | 'verbose',
+    message: unknown,
+    context?: string,
+    extra?: Record<string, unknown>,
+  ): void {
+    const correlationId = getCorrelationId();
+    const record: Record<string, unknown> = {
+      timestamp: new Date().toISOString(),
+      level,
+      service: this.service,
+      env: this.env,
+      ...(context ? { context: sanitizeLogText(context) } : {}),
+      ...(correlationId ? { correlationId } : {}),
+      ...(extra ? (redactLogObject(extra) as Record<string, unknown>) : {}),
+      message:
+        typeof message === 'string'
+          ? sanitizeLogText(message)
+          : redactLogObject(message),
+    };
+
+    const line = JSON.stringify(record);
+    if (level === 'error') {
+      process.stderr.write(`${line}\n`);
+    } else {
+      process.stdout.write(`${line}\n`);
+    }
+  }
+
+  log(message: unknown, context?: string): void {
+    this.emit('log', message, context);
+  }
+
+  error(message: unknown, stackOrContext?: string, context?: string): void {
+    const resolvedContext = context ?? (stackOrContext && !stackOrContext.includes('\n') ? stackOrContext : undefined);
+    this.emit('error', message, resolvedContext);
+  }
+
+  warn(message: unknown, context?: string): void {
+    this.emit('warn', message, context);
+  }
+
+  debug(message: unknown, context?: string): void {
+    if (this.env === 'production') return;
+    this.emit('debug', message, context);
+  }
+
+  verbose(message: unknown, context?: string): void {
+    if (this.env === 'production') return;
+    this.emit('verbose', message, context);
+  }
+}
