@@ -248,6 +248,12 @@ export class EnvironmentVariables {
   @IsOptional()
   EMAIL_OUTBOX_POLL_INTERVAL_MS: number = 15000;
 
+  @IsInt()
+  @Min(1000)
+  @Max(300000)
+  @IsOptional()
+  WA_OUTBOX_POLL_INTERVAL_MS: number = 15000;
+
   // Worker Heartbeat & Observability
   @IsInt()
   @Min(1000)

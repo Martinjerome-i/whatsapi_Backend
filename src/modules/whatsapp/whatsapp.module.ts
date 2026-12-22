@@ -11,6 +11,7 @@ import { WhatsAppInstanceController } from './whatsapp-instance.controller.js';
 import { WhatsAppInstanceService } from './whatsapp-instance.service.js';
 import { WhatsAppMediaService } from './whatsapp-media.service.js';
 import { WhatsAppMessageController } from './whatsapp-message.controller.js';
+import { WhatsAppMessageRecoveryService } from './whatsapp-message-recovery.service.js';
 import { WhatsAppMessageService } from './whatsapp-message.service.js';
 import { WhatsAppSendProcessor } from './whatsapp-send.processor.js';
 import { WhatsAppSessionRecoveryService } from './whatsapp-session-recovery.service.js';
@@ -44,6 +45,7 @@ export class WhatsAppModule {
         WhatsAppEventHandler,
         WhatsAppSocketManager,
         WhatsAppSessionRecoveryService,
+        WhatsAppMessageRecoveryService,
       );
       if (queueEnabled) {
         providers.push(WhatsAppControlProcessor, WhatsAppSendProcessor);
@@ -65,7 +67,12 @@ export class WhatsAppModule {
         WhatsAppInstanceService,
         WhatsAppMessageService,
         ...(isWorker
-          ? [WhatsAppEventHandler, WhatsAppSocketManager, WhatsAppSessionRecoveryService]
+          ? [
+              WhatsAppEventHandler,
+              WhatsAppSocketManager,
+              WhatsAppSessionRecoveryService,
+              WhatsAppMessageRecoveryService,
+            ]
           : []),
       ],
     };
