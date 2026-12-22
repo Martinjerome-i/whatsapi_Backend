@@ -9,6 +9,7 @@ import {
 } from '@whiskeysockets/baileys';
 import { MessageStatus, MessageType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { WebhookService } from '../webhooks/webhook.service.js';
 import { R2StorageService } from './r2-storage.service.js';
 import { WhatsAppMediaService } from './whatsapp-media.service.js';
 
@@ -32,6 +33,7 @@ export class WhatsAppEventHandler {
     private readonly prisma: PrismaService,
     @Optional() private readonly r2Storage?: R2StorageService,
     @Optional() private readonly mediaService?: WhatsAppMediaService,
+    @Optional() private readonly webhookService?: WebhookService,
   ) {
     if (process.env.IS_WORKER_RUNTIME !== 'true') {
       throw new Error('WhatsAppEventHandler may only be instantiated in the Worker runtime');
@@ -154,7 +156,7 @@ export class WhatsAppEventHandler {
     }
 
     try {
-      await this.prisma.$transaction(async (tx) => {
+      const createdMessage = await this.prisma.$transaction(async (tx) => {
         const created = await tx.message.create({
           data: {
             tenantId,
@@ -203,7 +205,29 @@ export class WhatsAppEventHandler {
             messagesReceived: 1,
           },
         });
+
+        return created;
       });
+
+      void this.webhookService
+        ?.dispatchEvent({
+          tenantId,
+          instanceId,
+          eventType: 'MESSAGE_RECEIVED',
+          idempotencyKey: `msg-in:${createdMessage.id}`,
+          payload: {
+            messageId: createdMessage.id,
+            externalMessageId: createdMessage.externalMessageId,
+            remoteJid: createdMessage.remoteJid,
+            remoteName: createdMessage.remoteName,
+            messageType: createdMessage.messageType,
+            body: createdMessage.body,
+            mediaMime: createdMessage.mediaMime,
+            mediaName: createdMessage.mediaName,
+            receivedAt: createdMessage.receivedAt,
+          },
+        })
+        .catch(() => {});
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         // Idempotent duplicate inbound message
@@ -342,6 +366,35 @@ export class WhatsAppEventHandler {
             occurredAt: now,
           },
         });
+
+        const mappedEvent =
+          newStatus === 'SENT'
+            ? 'MESSAGE_SENT'
+            : newStatus === 'DELIVERED'
+              ? 'MESSAGE_DELIVERED'
+              : newStatus === 'READ'
+                ? 'MESSAGE_READ'
+                : newStatus === 'FAILED'
+                  ? 'MESSAGE_FAILED'
+                  : null;
+
+        if (mappedEvent) {
+          void this.webhookService
+            ?.dispatchEvent({
+              tenantId,
+              instanceId,
+              eventType: mappedEvent,
+              idempotencyKey: `msg-status:${existing.id}:${newStatus}`,
+              payload: {
+                messageId: existing.id,
+                externalMessageId,
+                previousStatus: existing.status,
+                status: newStatus,
+                occurredAt: now.toISOString(),
+              },
+            })
+            .catch(() => {});
+        }
       }
     });
   }

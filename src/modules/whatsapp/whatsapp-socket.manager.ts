@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
@@ -9,6 +9,7 @@ import { InstanceStatus } from '@prisma/client';
 import QRCode from 'qrcode';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
+import { WebhookService } from '../webhooks/webhook.service.js';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppEngineConfig } from './whatsapp-engine.config.js';
 import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
@@ -55,6 +56,7 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     private readonly lockService: WhatsAppInstanceLockService,
     private readonly engineConfig: WhatsAppEngineConfig,
     private readonly eventHandler: WhatsAppEventHandler,
+    @Optional() private readonly webhookService?: WebhookService,
   ) {
     if (process.env.IS_WORKER_RUNTIME !== 'true') {
       throw new Error('WhatsAppSocketManager may only be instantiated in the Worker runtime');
@@ -289,6 +291,15 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
       await this.prisma.whatsappInstance
         .update({ where: { id: entry.instanceId }, data: { status: 'QR' } })
         .catch(() => {});
+      void this.webhookService
+        ?.dispatchEvent({
+          tenantId: entry.tenantId,
+          instanceId: entry.instanceId,
+          eventType: 'INSTANCE_STATE_CHANGED',
+          idempotencyKey: `inst-state:${entry.instanceId}:QR:${Date.now()}`,
+          payload: { status: 'QR', phoneNumber: null },
+        })
+        .catch(() => {});
     }
 
     if (connection === 'open') {
@@ -305,6 +316,15 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
             phoneNumber: entry.phoneNumber,
             lastConnectedAt: new Date(),
           },
+        })
+        .catch(() => {});
+      void this.webhookService
+        ?.dispatchEvent({
+          tenantId: entry.tenantId,
+          instanceId: entry.instanceId,
+          eventType: 'INSTANCE_STATE_CHANGED',
+          idempotencyKey: `inst-state:${entry.instanceId}:AUTHORIZED:${Date.now()}`,
+          payload: { status: 'AUTHORIZED', phoneNumber: entry.phoneNumber },
         })
         .catch(() => {});
       this.logger.log(`Instance ${entry.instanceId} authorized`);
@@ -381,6 +401,19 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
           status: finalStatus,
           lastDisconnectedAt: new Date(),
           ...(finalStatus === 'LOGGED_OUT' ? { phoneNumber: null } : {}),
+        },
+      })
+      .catch(() => {});
+
+    void this.webhookService
+      ?.dispatchEvent({
+        tenantId: entry.tenantId,
+        instanceId: entry.instanceId,
+        eventType: 'INSTANCE_STATE_CHANGED',
+        idempotencyKey: `inst-state:${entry.instanceId}:${finalStatus}:${Date.now()}`,
+        payload: {
+          status: finalStatus,
+          phoneNumber: finalStatus === 'LOGGED_OUT' ? null : entry.phoneNumber,
         },
       })
       .catch(() => {});

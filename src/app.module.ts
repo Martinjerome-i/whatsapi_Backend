@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { validateEnv } from './config/env.validation.js';
+import { ApiTokensModule } from './modules/api-tokens/api-tokens.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard.js';
 import { EmailModule } from './modules/email/email.module.js';
@@ -11,6 +12,7 @@ import { RateLimitModule } from './modules/rate-limit/rate-limit.module.js';
 import { RedisModule } from './modules/redis/redis.module.js';
 import { TenantsModule } from './modules/tenants/tenants.module.js';
 import { UsersModule } from './modules/users/users.module.js';
+import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
 import { WhatsAppModule } from './modules/whatsapp/whatsapp.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
@@ -28,7 +30,9 @@ import { PrismaModule } from './prisma/prisma.module.js';
     AuthModule,
     UsersModule,
     TenantsModule,
+    WebhooksModule.forRoot(),
     WhatsAppModule.forRoot(),
+    ApiTokensModule,
   ],
   providers: [
     {

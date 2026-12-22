@@ -1,5 +1,5 @@
 import { BullModule } from '@nestjs/bullmq';
-import { DynamicModule, Module, Provider } from '@nestjs/common';
+import { DynamicModule, Global, Module, Provider } from '@nestjs/common';
 import { R2StorageService } from './r2-storage.service.js';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppConnectionService } from './whatsapp-connection.service.js';
@@ -16,6 +16,7 @@ import { WhatsAppSendProcessor } from './whatsapp-send.processor.js';
 import { WhatsAppSessionRecoveryService } from './whatsapp-session-recovery.service.js';
 import { WhatsAppSocketManager } from './whatsapp-socket.manager.js';
 
+@Global()
 @Module({})
 export class WhatsAppModule {
   static forRoot(): DynamicModule {

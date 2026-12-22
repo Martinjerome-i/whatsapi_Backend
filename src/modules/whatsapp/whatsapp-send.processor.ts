@@ -1,7 +1,8 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { WebhookService } from '../webhooks/webhook.service.js';
 import { R2StorageService } from './r2-storage.service.js';
 import { WhatsAppMediaService } from './whatsapp-media.service.js';
 import { WhatsAppMessageService, WhatsAppSendJobData } from './whatsapp-message.service.js';
@@ -25,6 +26,7 @@ export class WhatsAppSendProcessor extends WorkerHost {
     private readonly messageService: WhatsAppMessageService,
     private readonly r2Storage: R2StorageService,
     private readonly mediaService: WhatsAppMediaService,
+    @Optional() private readonly webhookService?: WebhookService,
   ) {
     super();
   }
@@ -146,6 +148,21 @@ export class WhatsAppSendProcessor extends WorkerHost {
           });
         }
       });
+
+      void this.webhookService
+        ?.dispatchEvent({
+          tenantId,
+          instanceId,
+          eventType: 'MESSAGE_SENT',
+          idempotencyKey: `msg-status:${claimed.id}:SENT`,
+          payload: {
+            messageId: claimed.id,
+            externalMessageId,
+            status: 'SENT',
+            sentAt: now.toISOString(),
+          },
+        })
+        .catch(() => {});
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'WhatsApp send failed';
       const permanent = this.isPermanentError(err);
@@ -206,6 +223,21 @@ export class WhatsAppSendProcessor extends WorkerHost {
             update: { messagesFailed: { increment: 1 } },
             create: { tenantId, instanceId, usageDate, messagesFailed: 1 },
           });
+
+          void this.webhookService
+            ?.dispatchEvent({
+              tenantId,
+              instanceId,
+              eventType: 'MESSAGE_FAILED',
+              idempotencyKey: `msg-status:${messageId}:FAILED`,
+              payload: {
+                messageId,
+                status: 'FAILED',
+                errorMessage: errorMessage.slice(0, 500),
+                occurredAt: now.toISOString(),
+              },
+            })
+            .catch(() => {});
         }
       }
     });
