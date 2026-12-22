@@ -1,0 +1,26 @@
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+
+export class CreateInstanceDto {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(80)
+  name!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  dailyLimit?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(120)
+  minDelaySec?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(300)
+  maxDelaySec?: number;
+}

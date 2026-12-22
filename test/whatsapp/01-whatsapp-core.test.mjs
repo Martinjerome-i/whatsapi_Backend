@@ -201,7 +201,7 @@ test('4.2-4 API/Worker runtime separation and WhatsAppSocketManager runtime guar
     const apiMod = WhatsAppModule.forRoot();
     assert.equal(apiMod.providers.includes(WhatsAppSocketManager), false);
     assert.throws(
-      () => new WhatsAppSocketManager(prisma, makeAuthStateService(), new WhatsAppInstanceLockService({ isReady: () => false, getClient: () => null }), new WhatsAppEngineConfig(new ConfigService({})), null),
+      () => new WhatsAppSocketManager(prisma, null, makeAuthStateService(), new WhatsAppInstanceLockService({ isReady: () => false, getClient: () => null }), new WhatsAppEngineConfig(new ConfigService({})), null),
       /Worker runtime/,
     );
 

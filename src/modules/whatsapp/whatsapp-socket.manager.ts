@@ -6,7 +6,9 @@ import makeWASocket, {
   type WASocket,
 } from '@whiskeysockets/baileys';
 import { InstanceStatus } from '@prisma/client';
+import QRCode from 'qrcode';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppEngineConfig } from './whatsapp-engine.config.js';
 import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
@@ -20,6 +22,8 @@ export interface ManagedSocketEntry {
   status: InstanceStatus;
   phoneNumber: string | null;
   renewTimer: NodeJS.Timeout;
+  reconnectTimer?: NodeJS.Timeout;
+  manualClose: boolean;
   closing: boolean;
 }
 
@@ -39,10 +43,14 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
   private readonly logger = new Logger(WhatsAppSocketManager.name);
   private readonly sockets = new Map<string, ManagedSocketEntry>();
   private readonly inFlightStarts = new Map<string, Promise<ManagedSocketEntry>>();
+  private readonly reconnectAttempts = new Map<string, number>();
+  private readonly pendingReconnectTimers = new Map<string, NodeJS.Timeout>();
   private cachedWaVersion: WAVersion | null = null;
+  private isShuttingDown = false;
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly redisService: RedisService,
     private readonly authStateService: WhatsAppAuthStateService,
     private readonly lockService: WhatsAppInstanceLockService,
     private readonly engineConfig: WhatsAppEngineConfig,
@@ -76,7 +84,17 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     }
   }
 
-  async startSocket(instanceId: string, tenantId: string): Promise<ManagedSocketEntry> {
+  async startSocket(
+    instanceId: string,
+    tenantId: string,
+    phoneNumber?: string,
+  ): Promise<ManagedSocketEntry> {
+    const pendingTimer = this.pendingReconnectTimers.get(instanceId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.pendingReconnectTimers.delete(instanceId);
+    }
+
     const existing = this.sockets.get(instanceId);
     if (existing && !existing.closing) {
       return existing;
@@ -87,14 +105,18 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
       return pending;
     }
 
-    const startPromise = this.initializeSocket(instanceId, tenantId).finally(() => {
+    const startPromise = this.initializeSocket(instanceId, tenantId, phoneNumber).finally(() => {
       this.inFlightStarts.delete(instanceId);
     });
     this.inFlightStarts.set(instanceId, startPromise);
     return startPromise;
   }
 
-  private async initializeSocket(instanceId: string, tenantId: string): Promise<ManagedSocketEntry> {
+  private async initializeSocket(
+    instanceId: string,
+    tenantId: string,
+    phoneNumber?: string,
+  ): Promise<ManagedSocketEntry> {
     const instance = await this.prisma.whatsappInstance.findFirst({
       where: { id: instanceId, tenantId, deletedAt: null },
       select: { id: true, tenantId: true },
@@ -142,9 +164,23 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
         status: 'CONNECTING',
         phoneNumber: null,
         renewTimer,
+        manualClose: false,
         closing: false,
       };
       this.sockets.set(instanceId, entry);
+
+      if (phoneNumber && !state.creds.registered) {
+        const cleanDigits = phoneNumber.replace(/\D/g, '');
+        if (cleanDigits.length >= 7) {
+          try {
+            const pairingCode = await sock.requestPairingCode(cleanDigits);
+            await this.cacheQrOrPairing(tenantId, instanceId, { pairingCode });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Pairing code request failed';
+            this.logger.warn(`Failed requesting pairing code for ${instanceId}: ${msg}`);
+          }
+        }
+      }
 
       sock.ev.on('creds.update', () => {
         void saveCreds().catch((err: unknown) => {
@@ -195,6 +231,39 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     }
   }
 
+  private async cacheQrOrPairing(
+    tenantId: string,
+    instanceId: string,
+    payload: { qr?: string; qrDataUrl?: string; pairingCode?: string },
+  ): Promise<void> {
+    const client = this.redisService.getClient();
+    if (!client || !this.redisService.isReady()) {
+      return;
+    }
+    try {
+      await client.set(
+        `wa:qr:${tenantId}:${instanceId}`,
+        JSON.stringify({ ...payload, updatedAt: new Date().toISOString() }),
+        'EX',
+        60,
+      );
+    } catch {
+      // Ignore Redis cache write error
+    }
+  }
+
+  private async clearQrCache(tenantId: string, instanceId: string): Promise<void> {
+    const client = this.redisService.getClient();
+    if (!client || !this.redisService.isReady()) {
+      return;
+    }
+    try {
+      await client.del(`wa:qr:${tenantId}:${instanceId}`);
+    } catch {
+      // Ignore Redis cache delete error
+    }
+  }
+
   private async handleConnectionUpdate(
     entry: ManagedSocketEntry,
     update: { connection?: string; lastDisconnect?: { error?: unknown }; qr?: string },
@@ -207,6 +276,8 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
 
     if (qr) {
       entry.status = 'QR';
+      const qrDataUrl = await QRCode.toDataURL(qr, { width: 300, margin: 2 }).catch(() => undefined);
+      await this.cacheQrOrPairing(entry.tenantId, entry.instanceId, { qr, qrDataUrl });
       await this.prisma.whatsappInstance
         .update({ where: { id: entry.instanceId }, data: { status: 'QR' } })
         .catch(() => {});
@@ -214,8 +285,10 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
 
     if (connection === 'open') {
       entry.status = 'AUTHORIZED';
+      this.reconnectAttempts.delete(entry.instanceId);
       const rawId = entry.sock.user?.id || '';
       entry.phoneNumber = rawId.split(':')[0].split('@')[0] || null;
+      await this.clearQrCache(entry.tenantId, entry.instanceId);
       await this.prisma.whatsappInstance
         .update({
           where: { id: entry.instanceId },
@@ -234,11 +307,41 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
       const statusCode = errObj?.output?.statusCode ?? null;
       const isLoggedOut = statusCode === DisconnectReason.loggedOut;
 
+      await this.clearQrCache(entry.tenantId, entry.instanceId);
       await this.cleanupEntry(entry, isLoggedOut ? 'LOGGED_OUT' : 'DISCONNECTED');
+
       if (isLoggedOut) {
+        this.reconnectAttempts.delete(entry.instanceId);
         await this.authStateService.clearAuthState(entry.instanceId).catch(() => {});
+      } else if (!entry.manualClose && !this.isShuttingDown) {
+        this.scheduleReconnect(entry.instanceId, entry.tenantId);
       }
     }
+  }
+
+  private scheduleReconnect(instanceId: string, tenantId: string): void {
+    const attempt = (this.reconnectAttempts.get(instanceId) ?? 0) + 1;
+    if (attempt > 5) {
+      this.logger.warn(`Max reconnect attempts reached for ${instanceId}; stopping retries`);
+      this.reconnectAttempts.delete(instanceId);
+      return;
+    }
+    this.reconnectAttempts.set(instanceId, attempt);
+
+    const baseDelay = Math.min(3000 * 2 ** (attempt - 1), 60_000);
+    const delayMs = Math.floor(baseDelay * (0.85 + Math.random() * 0.3));
+
+    const timer = setTimeout(() => {
+      this.pendingReconnectTimers.delete(instanceId);
+      if (!this.isShuttingDown) {
+        void this.startSocket(instanceId, tenantId).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : 'Reconnect failed';
+          this.logger.warn(`Reconnect attempt ${attempt} failed for ${instanceId}: ${msg}`);
+        });
+      }
+    }, delayMs);
+
+    this.pendingReconnectTimers.set(instanceId, timer);
   }
 
   private async cleanupEntry(entry: ManagedSocketEntry, finalStatus: InstanceStatus): Promise<void> {
@@ -276,16 +379,32 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
   }
 
   async disconnectInstance(instanceId: string): Promise<void> {
+    const pendingTimer = this.pendingReconnectTimers.get(instanceId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.pendingReconnectTimers.delete(instanceId);
+    }
+    this.reconnectAttempts.delete(instanceId);
+
     const entry = this.sockets.get(instanceId);
     if (!entry) {
       return;
     }
+    entry.manualClose = true;
     await this.cleanupEntry(entry, 'DISCONNECTED');
   }
 
   async logoutInstance(instanceId: string): Promise<void> {
+    const pendingTimer = this.pendingReconnectTimers.get(instanceId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.pendingReconnectTimers.delete(instanceId);
+    }
+    this.reconnectAttempts.delete(instanceId);
+
     const entry = this.sockets.get(instanceId);
     if (entry) {
+      entry.manualClose = true;
       try {
         if (entry.status === 'AUTHORIZED') {
           await Promise.race([
@@ -296,13 +415,22 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
       } catch {
         // Ignore logout socket timeout
       }
+      await this.clearQrCache(entry.tenantId, entry.instanceId);
       await this.cleanupEntry(entry, 'LOGGED_OUT');
     }
     await this.authStateService.clearAuthState(instanceId);
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.isShuttingDown = true;
+    for (const timer of this.pendingReconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingReconnectTimers.clear();
     const entries = Array.from(this.sockets.values());
+    for (const entry of entries) {
+      entry.manualClose = true;
+    }
     await Promise.allSettled(entries.map((entry) => this.cleanupEntry(entry, 'DISCONNECTED')));
   }
 }
