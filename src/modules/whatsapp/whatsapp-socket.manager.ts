@@ -65,6 +65,14 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     return this.sockets.has(instanceId);
   }
 
+  getAuthorizedSocket(instanceId: string, tenantId: string): WASocket | null {
+    const entry = this.sockets.get(instanceId);
+    if (!entry || entry.closing || entry.tenantId !== tenantId || entry.status !== 'AUTHORIZED') {
+      return null;
+    }
+    return entry.sock;
+  }
+
   getActiveSocketCount(): number {
     return this.sockets.size;
   }

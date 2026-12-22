@@ -8,6 +8,9 @@ import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
 import { WhatsAppInstanceLockService } from './whatsapp-instance-lock.service.js';
 import { WhatsAppInstanceController } from './whatsapp-instance.controller.js';
 import { WhatsAppInstanceService } from './whatsapp-instance.service.js';
+import { WhatsAppMessageController } from './whatsapp-message.controller.js';
+import { WhatsAppMessageService } from './whatsapp-message.service.js';
+import { WhatsAppSendProcessor } from './whatsapp-send.processor.js';
 import { WhatsAppSessionRecoveryService } from './whatsapp-session-recovery.service.js';
 import { WhatsAppSocketManager } from './whatsapp-socket.manager.js';
 
@@ -17,7 +20,9 @@ export class WhatsAppModule {
     const isWorker = process.env.IS_WORKER_RUNTIME === 'true';
     const queueEnabled = process.env.EMAIL_QUEUE_ENABLED === 'true';
 
-    const imports = queueEnabled ? [BullModule.registerQueue({ name: 'wa-control' })] : [];
+    const imports = queueEnabled
+      ? [BullModule.registerQueue({ name: 'wa-control' }, { name: 'wa-send' })]
+      : [];
 
     const providers: Provider[] = [
       WhatsAppEngineConfig,
@@ -25,6 +30,7 @@ export class WhatsAppModule {
       WhatsAppInstanceLockService,
       WhatsAppConnectionService,
       WhatsAppInstanceService,
+      WhatsAppMessageService,
     ];
 
     if (isWorker) {
@@ -34,14 +40,14 @@ export class WhatsAppModule {
         WhatsAppSessionRecoveryService,
       );
       if (queueEnabled) {
-        providers.push(WhatsAppControlProcessor);
+        providers.push(WhatsAppControlProcessor, WhatsAppSendProcessor);
       }
     }
 
     return {
       module: WhatsAppModule,
       imports,
-      controllers: [WhatsAppInstanceController],
+      controllers: [WhatsAppInstanceController, WhatsAppMessageController],
       providers,
       exports: [
         WhatsAppEngineConfig,
@@ -49,6 +55,7 @@ export class WhatsAppModule {
         WhatsAppInstanceLockService,
         WhatsAppConnectionService,
         WhatsAppInstanceService,
+        WhatsAppMessageService,
         ...(isWorker
           ? [WhatsAppEventHandler, WhatsAppSocketManager, WhatsAppSessionRecoveryService]
           : []),
