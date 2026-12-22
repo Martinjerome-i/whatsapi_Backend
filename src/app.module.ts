@@ -1,6 +1,18 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
 import { validateEnv } from './config/env.validation.js';
+import { AuthModule } from './modules/auth/auth.module.js';
+import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard.js';
+import { EmailModule } from './modules/email/email.module.js';
+import { HealthModule } from './modules/health/health.module.js';
+import { RateLimitGuard } from './modules/rate-limit/rate-limit.guard.js';
+import { RateLimitModule } from './modules/rate-limit/rate-limit.module.js';
+import { RedisModule } from './modules/redis/redis.module.js';
+import { TenantsModule } from './modules/tenants/tenants.module.js';
+import { UsersModule } from './modules/users/users.module.js';
+import { WhatsAppModule } from './modules/whatsapp/whatsapp.module.js';
+import { PrismaModule } from './prisma/prisma.module.js';
 
 @Module({
   imports: [
@@ -8,6 +20,25 @@ import { validateEnv } from './config/env.validation.js';
       isGlobal: true,
       validate: validateEnv,
     }),
+    PrismaModule,
+    RedisModule.forRoot(),
+    RateLimitModule,
+    HealthModule,
+    EmailModule.forRoot(),
+    AuthModule,
+    UsersModule,
+    TenantsModule,
+    WhatsAppModule.forRoot(),
+  ],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: JwtAuthGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: RateLimitGuard,
+    },
   ],
 })
 export class AppModule {}
