@@ -1,8 +1,507 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [citext]
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum TenantPlanTier {
+  FREE
+  STARTER
+  PRO
+  ENTERPRISE
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+enum TenantRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum InstanceStatus {
+  NOT_AUTHORIZED
+  CONNECTING
+  QR
+  AUTHORIZED
+  DISCONNECTED
+  LOGGED_OUT
+}
+
+enum MessageDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  DOCUMENT
+  AUDIO
+  VIDEO
+  STICKER
+  OTHER
+}
+
+enum MessageStatus {
+  QUEUED
+  PROCESSING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  RECEIVED
+}
+
+enum WebhookEvent {
+  MESSAGE_RECEIVED
+  MESSAGE_SENT
+  MESSAGE_DELIVERED
+  MESSAGE_READ
+  MESSAGE_FAILED
+  INSTANCE_STATE_CHANGED
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  SUCCESS
+  RETRYING
+  FAILED
+}
+
+enum AuditActorType {
+  USER
+  API_TOKEN
+  SYSTEM
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  SENT
+  DEAD_LETTER
+}
+
+// ============================================================================
+// A. User & Tenant Management
+// ============================================================================
+
+model User {
+  id              String    @id @default(uuid()) @db.Uuid
+  email           String    @unique @db.Citext
+  passwordHash    String
+  fullName        String
+  emailVerifiedAt DateTime?
+  isActive        Boolean   @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  memberships             TenantMembership[]
+  authSessions            AuthSession[]
+  createdTokens           ApiToken[]
+  auditLogs               AuditLog[]
+  emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens     PasswordResetToken[]
+  sentInvitations         TenantInvitation[]       @relation("InvitedByUser")
+  acceptedInvitations     TenantInvitation[]       @relation("AcceptedByUser")
+}
+
+model Tenant {
+  id        String         @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String         @unique
+  planTier  TenantPlanTier @default(FREE)
+  status    TenantStatus   @default(ACTIVE)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  deletedAt DateTime?
+
+  memberships          TenantMembership[]
+  instances            WhatsappInstance[]
+  apiTokens            ApiToken[]
+  messages             Message[]
+  messageStatusHistory MessageStatusHistory[]
+  webhooks             Webhook[]
+  webhookDeliveries    WebhookDelivery[]
+  usageRecords         UsageRecord[]
+  auditLogs            AuditLog[]
+  invitations          TenantInvitation[]
+
+  @@index([status])
+}
+
+model TenantMembership {
+  id        String     @id @default(uuid()) @db.Uuid
+  tenantId  String     @db.Uuid
+  userId    String     @db.Uuid
+  role      TenantRole @default(MEMBER)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@index([tenantId, role])
+}
+
+model AuthSession {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @db.Uuid
+  tokenFamilyId       String    @db.Uuid
+  refreshTokenHash    String    @unique @db.VarChar(64)
+  replacedBySessionId String?   @db.Uuid
+  userAgent           String?
+  ipAddress           String?   @db.VarChar(45)
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  createdAt           DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([tokenFamilyId])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// B. WhatsApp Instance Management
+// ============================================================================
+
+model WhatsappInstance {
+  id                 String         @id @default(uuid()) @db.Uuid
+  tenantId           String         @db.Uuid
+  instanceCode       String         @unique @db.VarChar(20)
+  name               String
+  status             InstanceStatus @default(NOT_AUTHORIZED)
+  phoneNumber        String?        @db.VarChar(32)
+  dailyLimit         Int            @default(200)
+  minDelaySec        Int            @default(5)
+  maxDelaySec        Int            @default(15)
+  metadata           Json?
+  lastConnectedAt    DateTime?
+  lastDisconnectedAt DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  deletedAt          DateTime?
+
+  tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  apiTokens    ApiToken[]
+  messages     Message[]
+  webhooks     Webhook[]
+  authStates   WhatsappAuthState[]
+  usageRecords UsageRecord[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@index([tenantId, deletedAt])
+}
+
+// ============================================================================
+// C. API Token Management
+// ============================================================================
+
+model ApiToken {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @db.Uuid
+  instanceId      String?   @db.Uuid
+  createdByUserId String?   @db.Uuid
+  name            String
+  tokenPrefix     String    @db.VarChar(16)
+  tokenHash       String    @unique @db.VarChar(64)
+  scopes          String[]
+  lastUsedAt      DateTime?
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance      WhatsappInstance? @relation(fields: [tenantId, instanceId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser User?             @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, revokedAt])
+  @@index([tenantId, instanceId])
+}
+
+// ============================================================================
+// D. Messaging System
+// ============================================================================
+
+model Message {
+  id                String           @id @default(uuid()) @db.Uuid
+  tenantId          String           @db.Uuid
+  instanceId        String           @db.Uuid
+  direction         MessageDirection
+  remoteJid         String           @db.VarChar(128)
+  remoteName        String?
+  messageType       MessageType      @default(TEXT)
+  body              String?          @db.Text
+  mediaUrl          String?          @db.Text
+  mediaKey          String?
+  mediaName         String?
+  mediaMime         String?          @db.VarChar(128)
+  mediaSizeBytes    Int?
+  status            MessageStatus
+  externalMessageId String?          @db.VarChar(128)
+  idempotencyKey    String?          @db.VarChar(128)
+  attempts          Int              @default(0)
+  scheduledAt       DateTime?
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  readAt            DateTime?
+  receivedAt        DateTime?
+  errorMessage      String?          @db.Text
+  metadata          Json?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance      WhatsappInstance       @relation(fields: [tenantId, instanceId], references: [tenantId, id], onDelete: Cascade)
+  statusHistory MessageStatusHistory[]
+
+  @@unique([tenantId, id])
+  @@unique([instanceId, idempotencyKey])
+  @@unique([instanceId, direction, externalMessageId])
+  @@index([tenantId, instanceId, createdAt(sort: Desc)])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([externalMessageId])
+}
+
+model MessageStatusHistory {
+  id             String         @id @default(uuid()) @db.Uuid
+  tenantId       String         @db.Uuid
+  messageId      String         @db.Uuid
+  previousStatus MessageStatus?
+  newStatus      MessageStatus
+  source         String         @db.VarChar(32)
+  errorMessage   String?        @db.Text
+  occurredAt     DateTime       @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  message Message @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([messageId, occurredAt])
+  @@index([tenantId, occurredAt(sort: Desc)])
+}
+
+// ============================================================================
+// E. Webhook System
+// ============================================================================
+
+model Webhook {
+  id              String         @id @default(uuid()) @db.Uuid
+  tenantId        String         @db.Uuid
+  instanceId      String?        @db.Uuid
+  name            String
+  url             String
+  secretEncrypted String         @db.Text
+  events          WebhookEvent[]
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance   WhatsappInstance? @relation(fields: [tenantId, instanceId], references: [tenantId, id], onDelete: Restrict)
+  deliveries WebhookDelivery[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, isActive])
+  @@index([tenantId, instanceId, isActive])
+}
+
+model WebhookDelivery {
+  id             String                @id @default(uuid()) @db.Uuid
+  tenantId       String                @db.Uuid
+  webhookId      String                @db.Uuid
+  eventType      WebhookEvent
+  idempotencyKey String                @db.VarChar(128)
+  payload        Json
+  status         WebhookDeliveryStatus @default(PENDING)
+  httpStatus     Int?
+  responseBody   String?               @db.Text
+  attemptCount   Int                   @default(0)
+  nextRetryAt    DateTime?
+  errorMessage   String?               @db.Text
+  deliveredAt    DateTime?
+  createdAt      DateTime              @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  webhook Webhook @relation(fields: [tenantId, webhookId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([webhookId, idempotencyKey])
+  @@index([tenantId, webhookId, createdAt(sort: Desc)])
+  @@index([status, nextRetryAt])
+}
+
+// ============================================================================
+// F. WhatsApp Authentication State
+// ============================================================================
+
+model WhatsappAuthState {
+  instanceId    String   @db.Uuid
+  keyType       String   @db.VarChar(64)
+  keyId         String   @db.VarChar(128)
+  dataEncrypted String   @db.Text
+  keyVersion    Int      @default(1)
+  updatedAt     DateTime @updatedAt
+
+  instance WhatsappInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@id([instanceId, keyType, keyId])
+  @@index([instanceId, keyType])
+}
+
+// ============================================================================
+// G. Queue & Usage Management
+// ============================================================================
+
+model UsageRecord {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @db.Uuid
+  instanceId       String   @db.Uuid
+  usageDate        DateTime @db.Date
+  messagesSent     Int      @default(0)
+  messagesFailed   Int      @default(0)
+  messagesReceived Int      @default(0)
+  mediaBytes       BigInt   @default(0)
+  updatedAt        DateTime @updatedAt
+
+  tenant   Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance WhatsappInstance @relation(fields: [tenantId, instanceId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([instanceId, usageDate])
+  @@index([tenantId, usageDate])
+}
+
+// ============================================================================
+// H. Audit & System Management
+// ============================================================================
+
+model AuditLog {
+  id          String         @id @default(uuid()) @db.Uuid
+  tenantId    String?        @db.Uuid
+  actorUserId String?        @db.Uuid
+  actorType   AuditActorType
+  action      String         @db.VarChar(100)
+  entityType  String         @db.VarChar(64)
+  entityId    String?        @db.VarChar(64)
+  metadata    Json?
+  ipAddress   String?        @db.VarChar(45)
+  createdAt   DateTime       @default(now())
+
+  tenant    Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actorUser User?   @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+}
+
+model AppSetting {
+  key         String   @id @db.VarChar(100)
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+// ============================================================================
+// I. Email Verification, Password Reset & Workspace Invitations (Phase 3D)
+// ============================================================================
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  email     String    @db.Citext
+  tokenHash String    @unique @db.VarChar(64)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  tokenHash   String    @unique @db.VarChar(64)
+  expiresAt   DateTime
+  usedAt      DateTime?
+  requestedIp String?   @db.VarChar(45)
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+  @@index([expiresAt])
+}
+
+model TenantInvitation {
+  id               String           @id @default(uuid()) @db.Uuid
+  tenantId         String           @db.Uuid
+  invitedByUserId  String?          @db.Uuid
+  email            String           @db.Citext
+  role             TenantRole       @default(MEMBER)
+  tokenHash        String           @unique @db.VarChar(64)
+  status           InvitationStatus @default(PENDING)
+  expiresAt        DateTime
+  acceptedAt       DateTime?
+  acceptedByUserId String?          @db.Uuid
+  revokedAt        DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invitedByUser  User?  @relation("InvitedByUser", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+  acceptedByUser User?  @relation("AcceptedByUser", fields: [acceptedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@index([email, status])
+  @@index([expiresAt])
+}
+
+model EmailOutbox {
+  id             String       @id @default(uuid()) @db.Uuid
+  idempotencyKey String       @unique @db.VarChar(191)
+  to             String       @db.Citext
+  subject        String
+  textBody       String       @db.Text
+  htmlBody       String       @db.Text
+  templateName   String       @db.VarChar(64)
+  status         OutboxStatus @default(PENDING)
+  attempts       Int          @default(0)
+  maxAttempts    Int          @default(5)
+  nextAttemptAt  DateTime     @default(now())
+  lockedAt       DateTime?
+  sentAt         DateTime?
+  lastError      String?      @db.Text
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([lockedAt])
 }
