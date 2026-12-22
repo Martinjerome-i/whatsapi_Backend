@@ -2,6 +2,7 @@ import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppConnectionService } from './whatsapp-connection.service.js';
 import { WhatsAppEngineConfig } from './whatsapp-engine.config.js';
+import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
 import { WhatsAppInstanceLockService } from './whatsapp-instance-lock.service.js';
 import { WhatsAppSocketManager } from './whatsapp-socket.manager.js';
 
@@ -18,7 +19,7 @@ export class WhatsAppModule {
     ];
 
     if (isWorker) {
-      providers.push(WhatsAppSocketManager);
+      providers.push(WhatsAppEventHandler, WhatsAppSocketManager);
     }
 
     return {
@@ -29,7 +30,7 @@ export class WhatsAppModule {
         WhatsAppAuthStateService,
         WhatsAppInstanceLockService,
         WhatsAppConnectionService,
-        ...(isWorker ? [WhatsAppSocketManager] : []),
+        ...(isWorker ? [WhatsAppEventHandler, WhatsAppSocketManager] : []),
       ],
     };
   }

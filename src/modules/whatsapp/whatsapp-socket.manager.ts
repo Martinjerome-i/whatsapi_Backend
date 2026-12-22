@@ -9,6 +9,7 @@ import { InstanceStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppEngineConfig } from './whatsapp-engine.config.js';
+import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
 import { WhatsAppInstanceLockService } from './whatsapp-instance-lock.service.js';
 
 export interface ManagedSocketEntry {
@@ -45,6 +46,7 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     private readonly authStateService: WhatsAppAuthStateService,
     private readonly lockService: WhatsAppInstanceLockService,
     private readonly engineConfig: WhatsAppEngineConfig,
+    private readonly eventHandler: WhatsAppEventHandler,
   ) {
     if (process.env.IS_WORKER_RUNTIME !== 'true') {
       throw new Error('WhatsAppSocketManager may only be instantiated in the Worker runtime');
@@ -155,6 +157,18 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
         void this.handleConnectionUpdate(entry, update);
       });
 
+      sock.ev.on('messages.upsert', (upsert) => {
+        void this.eventHandler.handleMessagesUpsert(instanceId, tenantId, upsert);
+      });
+
+      sock.ev.on('messages.update', (updates) => {
+        void this.eventHandler.handleMessagesUpdate(instanceId, tenantId, updates);
+      });
+
+      sock.ev.on('message-receipt.update', (receipts) => {
+        void this.eventHandler.handleMessageReceiptUpdate(instanceId, tenantId, receipts);
+      });
+
       return entry;
     } catch (err) {
       if (renewTimer) clearInterval(renewTimer);
@@ -236,6 +250,11 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     this.sockets.delete(entry.instanceId);
 
     try {
+      entry.sock.ev.removeAllListeners('creds.update');
+      entry.sock.ev.removeAllListeners('connection.update');
+      entry.sock.ev.removeAllListeners('messages.upsert');
+      entry.sock.ev.removeAllListeners('messages.update');
+      entry.sock.ev.removeAllListeners('message-receipt.update');
       entry.sock.end(undefined);
     } catch {
       // Ignore socket close error
