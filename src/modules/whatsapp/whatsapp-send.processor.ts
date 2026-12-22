@@ -2,6 +2,8 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { R2StorageService } from './r2-storage.service.js';
+import { WhatsAppMediaService } from './whatsapp-media.service.js';
 import { WhatsAppMessageService, WhatsAppSendJobData } from './whatsapp-message.service.js';
 import { WhatsAppSocketManager } from './whatsapp-socket.manager.js';
 
@@ -21,6 +23,8 @@ export class WhatsAppSendProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly socketManager: WhatsAppSocketManager,
     private readonly messageService: WhatsAppMessageService,
+    private readonly r2Storage: R2StorageService,
+    private readonly mediaService: WhatsAppMediaService,
   ) {
     super();
   }
@@ -53,7 +57,11 @@ export class WhatsAppSendProcessor extends WorkerHost {
         select: {
           id: true,
           remoteJid: true,
+          messageType: true,
           body: true,
+          mediaKey: true,
+          mediaName: true,
+          mediaMime: true,
           attempts: true,
         },
       });
@@ -92,9 +100,25 @@ export class WhatsAppSendProcessor extends WorkerHost {
     }
 
     try {
-      const result = await sock.sendMessage(claimed.remoteJid, {
-        text: claimed.body ?? '',
-      });
+      let payload;
+      if (claimed.messageType === 'TEXT') {
+        payload = { text: claimed.body ?? '' };
+      } else {
+        if (!claimed.mediaKey || !claimed.mediaMime) {
+          throw new Error('Missing mediaKey or mediaMime for outbound media message');
+        }
+        this.r2Storage.assertKeyBelongsToTenant(claimed.mediaKey, tenantId);
+        const mediaBuffer = await this.r2Storage.downloadObjectBuffer(claimed.mediaKey);
+        payload = this.mediaService.buildBaileysMediaPayload({
+          messageType: claimed.messageType,
+          buffer: mediaBuffer,
+          mimeType: claimed.mediaMime,
+          fileName: claimed.mediaName,
+          caption: claimed.body,
+        });
+      }
+
+      const result = await sock.sendMessage(claimed.remoteJid, payload);
       const externalMessageId = result?.key?.id ?? null;
       const now = new Date();
 

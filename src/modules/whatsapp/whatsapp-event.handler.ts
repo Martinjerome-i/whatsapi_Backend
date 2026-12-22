@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  downloadMediaMessage,
   type MessageUpsertType,
   type MessageUserReceiptUpdate,
   type WAMessage,
@@ -8,6 +9,8 @@ import {
 } from '@whiskeysockets/baileys';
 import { MessageStatus, MessageType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { R2StorageService } from './r2-storage.service.js';
+import { WhatsAppMediaService } from './whatsapp-media.service.js';
 
 const STATUS_RANK: Record<MessageStatus, number> = {
   QUEUED: 0,
@@ -22,11 +25,21 @@ const STATUS_RANK: Record<MessageStatus, number> = {
 @Injectable()
 export class WhatsAppEventHandler {
   private readonly logger = new Logger(WhatsAppEventHandler.name);
+  private mediaDownloader: (msg: WAMessage) => Promise<Buffer> = async (msg) =>
+    (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly r2Storage?: R2StorageService,
+    @Optional() private readonly mediaService?: WhatsAppMediaService,
+  ) {
     if (process.env.IS_WORKER_RUNTIME !== 'true') {
       throw new Error('WhatsAppEventHandler may only be instantiated in the Worker runtime');
     }
+  }
+
+  setMediaDownloaderForTests(fn: (msg: WAMessage) => Promise<Buffer>): void {
+    this.mediaDownloader = fn;
   }
 
   async handleMessagesUpsert(
@@ -86,6 +99,60 @@ export class WhatsAppEventHandler {
       Date.UTC(receivedAt.getUTCFullYear(), receivedAt.getUTCMonth(), receivedAt.getUTCDate()),
     );
 
+    // Pre-check idempotency before downloading inbound media to avoid duplicate downloads
+    const alreadyExists = await this.prisma.message.findUnique({
+      where: {
+        instanceId_direction_externalMessageId: {
+          instanceId,
+          direction: 'INBOUND',
+          externalMessageId: externalMessageId.slice(0, 128),
+        },
+      },
+      select: { id: true },
+    });
+    if (alreadyExists) {
+      return;
+    }
+
+    let mediaKey: string | null = null;
+    let mediaName = extracted.mediaName;
+    let mediaMime = extracted.mediaMime;
+    let mediaSizeBytes = extracted.mediaSizeBytes;
+    let mediaError: string | null = null;
+
+    if (
+      ['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'].includes(extracted.messageType) &&
+      this.r2Storage?.isConfigured() &&
+      this.mediaService
+    ) {
+      try {
+        const buffer = await this.mediaDownloader(msg);
+        const maxBytes = this.mediaService.getMaxSizeBytes();
+        if (!Buffer.isBuffer(buffer) || buffer.byteLength <= 0 || buffer.byteLength > maxBytes) {
+          throw new Error('Inbound media size exceeds configured limit');
+        }
+        const safeName = this.mediaService.sanitizeFilename(
+          mediaName ?? undefined,
+          this.defaultExtForType(extracted.messageType),
+        );
+        const resolvedMime = (mediaMime || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+        const key = this.r2Storage.buildTenantObjectKey(tenantId, instanceId, 'inbound', safeName);
+        await this.r2Storage.uploadObject({
+          key,
+          body: buffer,
+          contentType: resolvedMime,
+          contentLength: buffer.byteLength,
+        });
+        mediaKey = key;
+        mediaName = safeName;
+        mediaMime = resolvedMime;
+        mediaSizeBytes = buffer.byteLength;
+      } catch (err) {
+        mediaError = err instanceof Error ? err.message : 'Inbound media unavailable or expired';
+        this.logger.warn(`Inbound media download/upload failed [instanceId=${instanceId}]: ${mediaError}`);
+      }
+    }
+
     try {
       await this.prisma.$transaction(async (tx) => {
         const created = await tx.message.create({
@@ -97,9 +164,11 @@ export class WhatsAppEventHandler {
             remoteName: msg.pushName ? String(msg.pushName).slice(0, 255) : null,
             messageType: extracted.messageType,
             body: extracted.body,
-            mediaName: extracted.mediaName,
-            mediaMime: extracted.mediaMime,
-            mediaSizeBytes: extracted.mediaSizeBytes,
+            mediaKey,
+            mediaName,
+            mediaMime,
+            mediaSizeBytes,
+            errorMessage: mediaError ? mediaError.slice(0, 500) : null,
             status: 'RECEIVED',
             externalMessageId: externalMessageId.slice(0, 128),
             receivedAt,
@@ -389,6 +458,20 @@ export class WhatsAppEventHandler {
     }
 
     return null;
+  }
+
+  private defaultExtForType(type: MessageType): string {
+    switch (type) {
+      case 'IMAGE':
+        return '.jpg';
+      case 'VIDEO':
+        return '.mp4';
+      case 'AUDIO':
+        return '.ogg';
+      case 'DOCUMENT':
+      default:
+        return '.bin';
+    }
   }
 
   private toSafeInt(val: unknown): number | null {

@@ -169,7 +169,7 @@ test('4.5-3 Redis per-instance pacing (immediate first, 5-15s staggered subseque
     }),
   };
 
-  const svc = new WhatsAppMessageService(prisma, mockRedis, undefined);
+  const svc = new WhatsAppMessageService(prisma, mockRedis, undefined, undefined, undefined);
   const instId = uid('pace');
 
   const d1 = await svc.reservePacingDelayMs(instId, 5, 15);
@@ -198,7 +198,7 @@ test('4.5-4 WhatsAppSendProcessor send, retry on unavailable socket, permanent f
   const mockSocketManager = {
     getAuthorizedSocket: () => currentSock,
   };
-  const processor = new WhatsAppSendProcessor(prisma, mockSocketManager, msgSvc);
+  const processor = new WhatsAppSendProcessor(prisma, mockSocketManager, msgSvc, undefined, undefined);
 
   await processor.process({
     data: { tenantId: owner.tenant.id, instanceId: inst.id, messageId: m1.message.id },

@@ -1,5 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { DynamicModule, Module, Provider } from '@nestjs/common';
+import { R2StorageService } from './r2-storage.service.js';
 import { WhatsAppAuthStateService } from './whatsapp-auth-state.service.js';
 import { WhatsAppConnectionService } from './whatsapp-connection.service.js';
 import { WhatsAppControlProcessor } from './whatsapp-control.processor.js';
@@ -8,6 +9,7 @@ import { WhatsAppEventHandler } from './whatsapp-event.handler.js';
 import { WhatsAppInstanceLockService } from './whatsapp-instance-lock.service.js';
 import { WhatsAppInstanceController } from './whatsapp-instance.controller.js';
 import { WhatsAppInstanceService } from './whatsapp-instance.service.js';
+import { WhatsAppMediaService } from './whatsapp-media.service.js';
 import { WhatsAppMessageController } from './whatsapp-message.controller.js';
 import { WhatsAppMessageService } from './whatsapp-message.service.js';
 import { WhatsAppSendProcessor } from './whatsapp-send.processor.js';
@@ -26,6 +28,8 @@ export class WhatsAppModule {
 
     const providers: Provider[] = [
       WhatsAppEngineConfig,
+      R2StorageService,
+      WhatsAppMediaService,
       WhatsAppAuthStateService,
       WhatsAppInstanceLockService,
       WhatsAppConnectionService,
@@ -51,6 +55,8 @@ export class WhatsAppModule {
       providers,
       exports: [
         WhatsAppEngineConfig,
+        R2StorageService,
+        WhatsAppMediaService,
         WhatsAppAuthStateService,
         WhatsAppInstanceLockService,
         WhatsAppConnectionService,
