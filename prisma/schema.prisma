@@ -102,6 +102,20 @@ enum OutboxStatus {
   DEAD_LETTER
 }
 
+enum CrmFieldType {
+  TEXT
+  TEXTAREA
+  NUMBER
+  EMAIL
+  PHONE
+  DATE
+  DATETIME
+  DROPDOWN
+  MULTI_SELECT
+  CHECKBOX
+  URL
+}
+
 // ============================================================================
 // A. User & Tenant Management
 // ============================================================================
@@ -148,6 +162,9 @@ model Tenant {
   usageRecords         UsageRecord[]
   auditLogs            AuditLog[]
   invitations          TenantInvitation[]
+  crmFieldDefinitions  CrmFieldDefinition[]
+  crmContacts          CrmContact[]
+  crmTags              CrmTag[]
 
   @@index([status])
 }
@@ -254,6 +271,7 @@ model Message {
   id                String           @id @default(uuid()) @db.Uuid
   tenantId          String           @db.Uuid
   instanceId        String           @db.Uuid
+  contactId         String?          @db.Uuid
   direction         MessageDirection
   remoteJid         String           @db.VarChar(128)
   remoteName        String?
@@ -280,6 +298,7 @@ model Message {
 
   tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   instance      WhatsappInstance       @relation(fields: [tenantId, instanceId], references: [tenantId, id], onDelete: Cascade)
+  contact       CrmContact?            @relation(fields: [contactId], references: [id], onDelete: SetNull)
   statusHistory MessageStatusHistory[]
 
   @@unique([tenantId, id])
@@ -287,6 +306,7 @@ model Message {
   @@unique([instanceId, direction, externalMessageId])
   @@index([tenantId, instanceId, createdAt(sort: Desc)])
   @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([tenantId, contactId])
   @@index([externalMessageId])
 }
 
@@ -504,4 +524,88 @@ model EmailOutbox {
 
   @@index([status, nextAttemptAt])
   @@index([lockedAt])
+}
+
+// ============================================================================
+// J. Multi-Tenant CRM Foundation with Dynamic Fields (Phase 5.3.1)
+// ============================================================================
+
+model CrmFieldDefinition {
+  id           String       @id @default(uuid()) @db.Uuid
+  tenantId     String       @db.Uuid
+  fieldKey     String       @db.VarChar(64)
+  label        String       @db.VarChar(120)
+  fieldType    CrmFieldType
+  isBuiltIn    Boolean      @default(false)
+  isEnabled    Boolean      @default(true)
+  isRequired   Boolean      @default(false)
+  displayOrder Int          @default(0)
+  defaultValue Json?
+  options      Json?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, fieldKey])
+  @@index([tenantId, displayOrder])
+}
+
+model CrmContact {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  name         String    @db.VarChar(160)
+  phone        String    @db.VarChar(32)
+  email        String?   @db.Citext
+  address      String?   @db.VarChar(500)
+  city         String?   @db.VarChar(120)
+  state        String?   @db.VarChar(120)
+  country      String?   @db.VarChar(120)
+  company      String?   @db.VarChar(160)
+  notes        String?   @db.Text
+  source       String    @default("MANUAL") @db.VarChar(64)
+  customFields Json      @default("{}")
+  archivedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tags     CrmContactTag[]
+  messages Message[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, phone])
+  @@index([tenantId, archivedAt, createdAt(sort: Desc)])
+  @@index([tenantId, name])
+  @@index([tenantId, email])
+}
+
+model CrmTag {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @db.Uuid
+  name       String    @db.VarChar(64)
+  color      String?   @db.VarChar(32)
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contacts CrmContactTag[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, name])
+  @@index([tenantId, archivedAt])
+}
+
+model CrmContactTag {
+  tenantId   String   @db.Uuid
+  contactId  String   @db.Uuid
+  tagId      String   @db.Uuid
+  assignedAt DateTime @default(now())
+
+  contact CrmContact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Cascade)
+  tag     CrmTag     @relation(fields: [tenantId, tagId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([contactId, tagId])
+  @@index([tenantId, tagId])
 }
