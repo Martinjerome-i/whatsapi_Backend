@@ -237,7 +237,11 @@ export class WhatsAppSocketManager implements OnModuleDestroy {
     const renewed = await this.lockService.renewLock(instanceId, token, ttlMs);
     if (!renewed) {
       this.logger.warn(`Lost Redis lease lock for ${instanceId}; tearing down socket`);
+      const wasManual = entry.manualClose;
       await this.cleanupEntry(entry, 'DISCONNECTED');
+      if (!wasManual && !this.isShuttingDown) {
+        this.scheduleReconnect(instanceId, entry.tenantId);
+      }
     }
   }
 

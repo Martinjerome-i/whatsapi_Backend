@@ -323,11 +323,16 @@ export class WhatsAppInstanceService {
     let qr: string | null = null;
     let qrDataUrl: string | null = null;
     let pairingCode: string | null = null;
+    let socketLockActive = false;
 
     const client = this.redisService.getClient();
     if (client && this.redisService.isReady()) {
       try {
-        const raw = await client.get(this.buildQrCacheKey(tenantId, instanceId));
+        const [raw, lockExists] = await Promise.all([
+          client.get(this.buildQrCacheKey(tenantId, instanceId)),
+          client.exists(`wa:lock:instance:${instanceId}`),
+        ]);
+        socketLockActive = lockExists === 1;
         if (raw) {
           const parsed = JSON.parse(raw) as {
             qr?: string;
@@ -343,10 +348,20 @@ export class WhatsAppInstanceService {
       }
     }
 
+    const socketConnected = instance.status === 'AUTHORIZED' && socketLockActive;
+    const connectionState =
+      instance.status === 'AUTHORIZED'
+        ? socketLockActive
+          ? 'CONNECTED'
+          : 'RECONNECTING'
+        : instance.status;
+
     return {
       instanceId: instance.id,
       instanceCode: instance.instanceCode,
       status: instance.status,
+      connectionState,
+      socketConnected,
       phoneNumber: instance.phoneNumber,
       qr,
       qrDataUrl,

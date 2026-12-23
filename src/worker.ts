@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
-import { AppModule } from './app.module.js';
 import { StructuredLogger } from './common/observability/structured-logger.js';
 import { EmailService } from './modules/email/email.service.js';
 import { MetricsService } from './modules/health/metrics.service.js';
@@ -13,6 +12,7 @@ process.env.IS_WORKER_RUNTIME = 'true';
 
 async function bootstrapWorker() {
   const logger = new Logger('Worker');
+  const { AppModule } = await import('./app.module.js');
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: new StructuredLogger('worker'),
   });

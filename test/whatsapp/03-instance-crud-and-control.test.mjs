@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { WhatsAppControlProcessor } from '../../dist/modules/whatsapp/whatsapp-control.processor.js';
+import { WhatsAppInstanceService } from '../../dist/modules/whatsapp/whatsapp-instance.service.js';
 import { WhatsAppSessionRecoveryService } from '../../dist/modules/whatsapp/whatsapp-session-recovery.service.js';
 import { WhatsAppModule } from '../../dist/modules/whatsapp/whatsapp.module.js';
 import {
@@ -95,7 +96,7 @@ test('4.4-1 Instance CRUD, 10-digit instanceCode, delay validation, and AuditLog
   assert.equal(patchRes.statusCode, 200);
   assert.equal(patchRes.json().instance.name, 'Updated Support Line');
 
-  // Connect when Redis offline returns explicit queueUnavailable
+  // Connect returns explicit queue status (queued when Redis/WA queue active, queueUnavailable when offline)
   const connRes = await app.inject({
     method: 'POST',
     url: `/instances/${inst.id}/connect`,
@@ -106,8 +107,9 @@ test('4.4-1 Instance CRUD, 10-digit instanceCode, delay validation, and AuditLog
     payload: {},
   });
   assert.equal(connRes.statusCode, 200);
-  assert.equal(connRes.json().queued, false);
-  assert.equal(connRes.json().queueUnavailable, true);
+  const connBody = connRes.json();
+  assert.equal(typeof connBody.queued, 'boolean');
+  assert.equal(connBody.queueUnavailable, !connBody.queued);
 
   // QR status endpoint
   const qrRes = await app.inject({
@@ -248,4 +250,67 @@ test('4.4-3 WhatsAppControlProcessor dispatch and API/Worker runtime separation'
     if (prevQueue === undefined) delete process.env.EMAIL_QUEUE_ENABLED;
     else process.env.EMAIL_QUEUE_ENABLED = prevQueue;
   }
+});
+
+test('4.4-4 Deterministic connect queue behavior for Redis online, offline, and queue error', async () => {
+  const tag = uid('wa44det');
+  const owner = await registerUser(`own_${tag}@example.com`, 'Det Owner', '10.44.0.9');
+
+  const createRes = await app.inject({
+    method: 'POST',
+    url: '/instances',
+    headers: {
+      authorization: `Bearer ${owner.accessToken}`,
+      'x-tenant-id': owner.tenant.id,
+    },
+    payload: { name: 'Det Line' },
+  });
+  assert.equal(createRes.statusCode, 201);
+  const inst = createRes.json().instance;
+
+  const mockAuthState = { clearAuthState: async () => {} };
+
+  // 1. Redis offline -> queued: false, queueUnavailable: true
+  const offlineSvc = new WhatsAppInstanceService(
+    prisma,
+    { isWhatsAppQueueEnabled: () => false, isReady: () => false, getClient: () => null },
+    mockAuthState,
+    undefined,
+  );
+  const offlineOut = await offlineSvc.requestConnect(owner.tenant.id, inst.id, owner.user.id, {}, { ipAddress: '127.0.0.1' });
+  assert.equal(offlineOut.queued, false);
+  assert.equal(offlineOut.queueUnavailable, true);
+
+  // 2. Redis online -> queued: true, queueUnavailable: false, job added to wa-control
+  const addedJobs = [];
+  const onlineQueue = {
+    add: async (name, data, opts) => {
+      addedJobs.push({ name, data, opts });
+      return { id: opts?.jobId ?? 'j1' };
+    },
+  };
+  const onlineSvc = new WhatsAppInstanceService(
+    prisma,
+    { isWhatsAppQueueEnabled: () => true, isReady: () => true, getClient: () => null },
+    mockAuthState,
+    onlineQueue,
+  );
+  const onlineOut = await onlineSvc.requestConnect(owner.tenant.id, inst.id, owner.user.id, {}, { ipAddress: '127.0.0.1' });
+  assert.equal(onlineOut.queued, true);
+  assert.equal(onlineOut.queueUnavailable, false);
+  assert.equal(addedJobs.length, 1);
+  assert.equal(addedJobs[0].data.instanceId, inst.id);
+  assert.equal(addedJobs[0].data.tenantId, owner.tenant.id);
+  assert.equal(addedJobs[0].data.action, 'start');
+
+  // 3. Queue add throws -> queued: false, queueUnavailable: true
+  const brokenSvc = new WhatsAppInstanceService(
+    prisma,
+    { isWhatsAppQueueEnabled: () => true, isReady: () => true, getClient: () => null },
+    mockAuthState,
+    { add: async () => { throw new Error('Redis timeout'); } },
+  );
+  const brokenOut = await brokenSvc.requestConnect(owner.tenant.id, inst.id, owner.user.id, {}, { ipAddress: '127.0.0.1' });
+  assert.equal(brokenOut.queued, false);
+  assert.equal(brokenOut.queueUnavailable, true);
 });
