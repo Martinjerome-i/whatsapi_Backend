@@ -59,7 +59,9 @@ test('3E.6-1 Production validateEnv rejects missing, weak, malformed, and insecu
     validateEnv({ ...VALID_PROD_ENV, COOKIE_SAME_SITE: 'none', COOKIE_SECURE: 'false' }),
   );
 
-  // Invalid SESSION_ENCRYPTION_KEY in production
+  // Missing / invalid SESSION_ENCRYPTION_KEY in production
+  const { SESSION_ENCRYPTION_KEY: _omitEnc, ...withoutEnc } = VALID_PROD_ENV;
+  assert.throws(() => validateEnv(withoutEnc));
   assert.throws(() =>
     validateEnv({ ...VALID_PROD_ENV, SESSION_ENCRYPTION_KEY: 'not-64-hex-chars' }),
   );
@@ -76,6 +78,7 @@ test('3E.6-2 buildRedisOptions supports rediss:// TLS URLs and REDIS_TLS=true', 
   assert.ok(opts1.tls);
 
   const cfgTlsFlag = new ConfigService({
+    REDIS_URL: '',
     REDIS_HOST: '10.0.0.5',
     REDIS_PORT: 6379,
     REDIS_TLS: true,

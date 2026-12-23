@@ -12,6 +12,7 @@ export function uid(prefix = 'authtest') {
 }
 
 export async function createTestApp() {
+  process.env.RATE_LIMIT_KEY_PREFIX = `rl:test:${randomUUID().slice(0, 8)}`;
   const app = await NestFactory.create(AppModule, new FastifyAdapter(), { logger: false });
   await configureApp(app);
   await app.init();

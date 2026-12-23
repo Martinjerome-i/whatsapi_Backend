@@ -53,6 +53,10 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
+  DIRECT_URL?: string;
+
+  @IsString()
+  @IsOptional()
   REDIS_URL?: string;
 
   @IsString()
@@ -126,6 +130,10 @@ export class EnvironmentVariables {
   @IsBoolean()
   @IsOptional()
   RATE_LIMIT_REDIS_REQUIRED: boolean = false;
+
+  @IsString()
+  @IsOptional()
+  RATE_LIMIT_KEY_PREFIX?: string;
 
   @IsInt()
   @Min(1)
@@ -344,15 +352,21 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
   }
 
   // Validate URLs
-  try {
-    const dbUrl = new URL(validatedConfig.DATABASE_URL);
-    if (dbUrl.protocol !== 'postgresql:' && dbUrl.protocol !== 'postgres:') {
-      throw new Error('DATABASE_URL must use postgresql:// or postgres:// protocol');
+  for (const [dbKey, dbRaw] of [
+    ['DATABASE_URL', validatedConfig.DATABASE_URL],
+    ['DIRECT_URL', validatedConfig.DIRECT_URL],
+  ] as const) {
+    if (!dbRaw) continue;
+    try {
+      const dbUrl = new URL(dbRaw);
+      if (dbUrl.protocol !== 'postgresql:' && dbUrl.protocol !== 'postgres:') {
+        throw new Error(`${dbKey} must use postgresql:// or postgres:// protocol`);
+      }
+    } catch (err) {
+      throw new Error(
+        `Invalid ${dbKey}: ${err instanceof Error ? err.message : 'malformed URL'}`,
+      );
     }
-  } catch (err) {
-    throw new Error(
-      `Invalid DATABASE_URL: ${err instanceof Error ? err.message : 'malformed URL'}`,
-    );
   }
 
   for (const [key, val] of [
@@ -416,10 +430,11 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
       );
     }
 
+    const encKey = validatedConfig.SESSION_ENCRYPTION_KEY?.trim() || '';
     if (
-      validatedConfig.SESSION_ENCRYPTION_KEY &&
-      (validatedConfig.SESSION_ENCRYPTION_KEY.toLowerCase().includes('change-me') ||
-        !/^[0-9a-f]{64}$/i.test(validatedConfig.SESSION_ENCRYPTION_KEY))
+      !encKey ||
+      encKey.toLowerCase().includes('change-me') ||
+      !/^[0-9a-f]{64}$/i.test(encKey)
     ) {
       throw new Error(
         'SESSION_ENCRYPTION_KEY must be a 64-character hex string (32 bytes) in production',

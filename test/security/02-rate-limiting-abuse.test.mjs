@@ -24,7 +24,11 @@ after(async () => {
 });
 
 test('2.1 RateLimitService: safe hashed keys, atomic Redis mock, fail-closed policy, and window expiry', async () => {
-  const cfg = new ConfigService({ RATE_LIMIT_ENABLED: true, RATE_LIMIT_REDIS_REQUIRED: false });
+  const cfg = new ConfigService({
+    RATE_LIMIT_ENABLED: true,
+    RATE_LIMIT_REDIS_REQUIRED: false,
+    RATE_LIMIT_KEY_PREFIX: '',
+  });
   const evalCalls = [];
   const counts = new Map();
   const mockRedis = {

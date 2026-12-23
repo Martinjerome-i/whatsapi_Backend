@@ -46,8 +46,9 @@ export class RateLimitService {
   }
 
   buildSafeKey(category: string, scopeType: string, rawIdentifier: string): string {
+    const prefix = this.configService.get<string>('RATE_LIMIT_KEY_PREFIX')?.trim() || 'rl:v1';
     const hashedId = createHash('sha256').update(rawIdentifier).digest('hex').slice(0, 24);
-    return `rl:v1:${category}:${scopeType}:${hashedId}`;
+    return `${prefix}:${category}:${scopeType}:${hashedId}`;
   }
 
   private checkLocalFallback(
