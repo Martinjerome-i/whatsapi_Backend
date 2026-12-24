@@ -77,13 +77,44 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client?.status === 'ready';
   }
 
+  async waitUntilReady(timeoutMs = 10000): Promise<boolean> {
+    if (!this.isWhatsAppQueueEnabled()) {
+      return false;
+    }
+
+    const client = this.getClient();
+    if (!client) {
+      return false;
+    }
+    if (client.status === 'ready') {
+      return true;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        client.off('ready', onReady);
+        client.off('end', onEnd);
+        resolve(ok);
+      };
+      const onReady = () => done(true);
+      const onEnd = () => done(false);
+      const timer = setTimeout(() => done(client.status === 'ready'), timeoutMs);
+      client.once('ready', onReady);
+      client.once('end', onEnd);
+    });
+  }
+
   async pingHealth(): Promise<RedisHealthStatus> {
-    if (!this.isQueueEnabled()) {
+    if (!this.isWhatsAppQueueEnabled()) {
       return {
         ok: false,
         enabled: false,
         status: 'disabled',
-        error: 'EMAIL_QUEUE_ENABLED=false',
+        error: 'WA_QUEUE_ENABLED=false and EMAIL_QUEUE_ENABLED=false',
       };
     }
 

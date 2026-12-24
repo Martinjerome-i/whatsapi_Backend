@@ -56,12 +56,21 @@ export function redactLogObject(value: unknown, depth = 0): unknown {
   return out;
 }
 
+export type RuntimeServiceLabel = 'api' | 'worker' | 'combined';
+
 export class StructuredLogger implements LoggerService {
-  private readonly service: 'api' | 'worker';
+  private readonly service: RuntimeServiceLabel;
   private readonly env: string;
 
-  constructor(service?: 'api' | 'worker') {
-    this.service = service ?? (process.env.IS_WORKER_RUNTIME === 'true' ? 'worker' : 'api');
+  constructor(service?: RuntimeServiceLabel) {
+    const mode = process.env.APP_RUNTIME_MODE;
+    this.service =
+      service ??
+      (mode === 'combined'
+        ? 'combined'
+        : process.env.IS_WORKER_RUNTIME === 'true'
+          ? 'worker'
+          : 'api');
     this.env = process.env.NODE_ENV || 'development';
   }
 

@@ -18,8 +18,13 @@ export class WhatsAppSessionRecoveryService implements OnApplicationBootstrap {
   }
 
   onApplicationBootstrap(): void {
-    // Non-blocking startup recovery so worker boot never hangs on WA Web
-    void this.recoverActiveSessions().catch((err: unknown) => {
+    // Non-blocking startup recovery so boot never hangs, while waiting boundedly for Redis readiness
+    void (async () => {
+      if (this.redisService.isWhatsAppQueueEnabled() && !this.redisService.isReady()) {
+        await this.redisService.waitUntilReady(10_000);
+      }
+      await this.recoverActiveSessions();
+    })().catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : 'Session recovery error';
       this.logger.warn(`Session recovery failed: ${msg}`);
     });

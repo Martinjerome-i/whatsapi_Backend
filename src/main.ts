@@ -2,11 +2,15 @@ import 'reflect-metadata';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
-import { AppModule } from './app.module.js';
 import { configureApp } from './app.setup.js';
 import { StructuredLogger } from './common/observability/structured-logger.js';
 
+// Single-process Render Web Service: run API + background worker in one process.
+process.env.APP_RUNTIME_MODE = 'combined';
+process.env.IS_WORKER_RUNTIME = 'true';
+
 async function bootstrap() {
+  const { AppModule } = await import('./app.module.js');
   const trustProxy = process.env.TRUST_PROXY === 'true';
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
@@ -28,7 +32,7 @@ async function bootstrap() {
       requestTimeout: 30000,
     }),
     {
-      logger: new StructuredLogger('api'),
+      logger: new StructuredLogger('combined'),
     },
   );
 
@@ -39,10 +43,10 @@ async function bootstrap() {
   const host = configService.get<string>('HOST', '0.0.0.0');
 
   await app.listen(port, host);
-  console.log(`[API] Fastify server listening on http://${host}:${port}`);
+  console.log(`[API+Worker] Fastify server listening on http://${host}:${port}`);
 }
 
 bootstrap().catch((err) => {
-  console.error('[API] Failed to start:', err);
+  console.error('[API+Worker] Failed to start:', err);
   process.exit(1);
 });

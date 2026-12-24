@@ -1,4 +1,4 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { Public } from '../auth/decorators/public.decorator.js';
@@ -8,6 +8,8 @@ import { WorkerHeartbeatService } from './worker-heartbeat.service.js';
 
 @Controller('health')
 export class HealthController {
+  private readonly logger = new Logger(HealthController.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
@@ -15,13 +17,20 @@ export class HealthController {
     private readonly heartbeatService: WorkerHeartbeatService,
   ) {}
 
+  private getRuntimeLabel(): 'combined' | 'worker' | 'api' {
+    if (process.env.APP_RUNTIME_MODE === 'combined') {
+      return 'combined';
+    }
+    return process.env.IS_WORKER_RUNTIME === 'true' ? 'worker' : 'api';
+  }
+
   @Public()
   @SkipRateLimit()
   @Get('live')
   live() {
     return {
       status: 'ok',
-      runtime: process.env.IS_WORKER_RUNTIME === 'true' ? 'worker' : 'api',
+      runtime: this.getRuntimeLabel(),
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     };
@@ -38,9 +47,19 @@ export class HealthController {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
       dbOk = true;
-      workerSummary = await this.heartbeatService.getHeartbeatSummary();
-    } catch {
+    } catch (err) {
+      const code = (err as { code?: string; name?: string })?.code ?? (err as Error)?.name ?? 'UNKNOWN';
+      this.logger.warn(`Database readiness check failed [code=${code}]`);
       dbOk = false;
+    }
+
+    if (dbOk) {
+      try {
+        workerSummary = await this.heartbeatService.getHeartbeatSummary();
+      } catch (err) {
+        const code = (err as { code?: string; name?: string })?.code ?? (err as Error)?.name ?? 'UNKNOWN';
+        this.logger.warn(`Worker heartbeat readiness query failed [code=${code}]`);
+      }
     }
 
     const redis = await this.redisService.pingHealth();
@@ -53,7 +72,7 @@ export class HealthController {
 
     const payload = {
       status: ready ? 'ready' : 'not_ready',
-      runtime: process.env.IS_WORKER_RUNTIME === 'true' ? 'worker' : 'api',
+      runtime: this.getRuntimeLabel(),
       checks: {
         database: { ok: dbOk },
         redis: {
